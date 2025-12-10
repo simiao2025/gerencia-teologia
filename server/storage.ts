@@ -1,38 +1,360 @@
-import { type User, type InsertUser } from "@shared/schema";
-import { randomUUID } from "crypto";
+import { db } from "./db";
+import { eq, desc, and } from "drizzle-orm";
+import {
+  students, disciplinas, pedidos, subnucleos, monitores, diretoria,
+  type Student, type Disciplina, type Pedido, type Subnucleo, type Monitor, type Diretoria,
+  type InsertStudent, type InsertDisciplina, type InsertPedido, type InsertSubnucleo, type InsertMonitor, type InsertDiretoria,
+  type PedidoWithDetails, type StudentWithDetails, type MonitorWithDetails
+} from "@shared/schema";
+import bcrypt from "bcryptjs";
 
-// modify the interface with any CRUD methods
-// you might need
+function generatePassword(): string {
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789";
+  let password = "";
+  for (let i = 0; i < 8; i++) {
+    password += chars.charAt(Math.floor(Math.random() * chars.length));
+  }
+  return password;
+}
+
+function generateTxid(pedidoId: number): string {
+  return `PED-${pedidoId.toString().padStart(6, "0")}`;
+}
 
 export interface IStorage {
-  getUser(id: string): Promise<User | undefined>;
-  getUserByUsername(username: string): Promise<User | undefined>;
-  createUser(user: InsertUser): Promise<User>;
+  // Students
+  getStudents(): Promise<Student[]>;
+  getStudentById(id: string): Promise<StudentWithDetails | null>;
+  getStudentByEmail(email: string): Promise<Student | null>;
+  createStudent(data: Omit<InsertStudent, "password"> & { password?: string }): Promise<{ student: Student; generatedPassword?: string }>;
+  updateStudent(id: string, data: Partial<InsertStudent>): Promise<Student | null>;
+  deleteStudent(id: string): Promise<boolean>;
+  getRecentStudents(limit: number): Promise<Student[]>;
+
+  // Disciplinas
+  getDisciplinas(): Promise<Disciplina[]>;
+  getDisciplinaById(id: number): Promise<Disciplina | null>;
+  createDisciplina(data: InsertDisciplina): Promise<Disciplina>;
+  updateDisciplina(id: number, data: Partial<InsertDisciplina>): Promise<Disciplina | null>;
+  deleteDisciplina(id: number): Promise<boolean>;
+
+  // Pedidos
+  getPedidos(): Promise<PedidoWithDetails[]>;
+  getPedidoById(id: number): Promise<PedidoWithDetails | null>;
+  getPedidosByStudent(studentId: string): Promise<PedidoWithDetails[]>;
+  createPedido(data: Omit<InsertPedido, "txid">): Promise<Pedido>;
+  updatePedidoStatus(id: number, status: "PENDENTE" | "PAGO" | "CANCELADO"): Promise<Pedido | null>;
+  getRecentPedidos(limit: number): Promise<PedidoWithDetails[]>;
+
+  // Subnucleos
+  getSubnucleos(): Promise<Subnucleo[]>;
+  getSubnucleoById(id: number): Promise<Subnucleo | null>;
+  createSubnucleo(data: InsertSubnucleo): Promise<Subnucleo>;
+  updateSubnucleo(id: number, data: Partial<InsertSubnucleo>): Promise<Subnucleo | null>;
+  deleteSubnucleo(id: number): Promise<boolean>;
+
+  // Monitores
+  getMonitores(): Promise<MonitorWithDetails[]>;
+  getMonitorById(id: number): Promise<Monitor | null>;
+  getMonitorByEmail(email: string): Promise<Monitor | null>;
+  createMonitor(data: InsertMonitor): Promise<Monitor>;
+  updateMonitor(id: number, data: Partial<InsertMonitor>): Promise<Monitor | null>;
+  deleteMonitor(id: number): Promise<boolean>;
+
+  // Diretoria
+  getDiretoria(): Promise<Diretoria[]>;
+  getDiretoriaById(id: number): Promise<Diretoria | null>;
+  getDiretoriaByEmail(email: string): Promise<Diretoria | null>;
+  createDiretoria(data: InsertDiretoria): Promise<Diretoria>;
+  updateDiretoria(id: number, data: Partial<InsertDiretoria>): Promise<Diretoria | null>;
+  deleteDiretoria(id: number): Promise<boolean>;
+
+  // Stats
+  getStats(): Promise<{
+    totalStudents: number;
+    activeStudents: number;
+    totalDisciplinas: number;
+    totalPedidos: number;
+    pendingPedidos: number;
+    paidPedidos: number;
+    totalSubnucleos: number;
+    totalMonitores: number;
+  }>;
 }
 
-export class MemStorage implements IStorage {
-  private users: Map<string, User>;
-
-  constructor() {
-    this.users = new Map();
+export class DatabaseStorage implements IStorage {
+  // Students
+  async getStudents(): Promise<Student[]> {
+    return db.select().from(students).orderBy(desc(students.createdAt));
   }
 
-  async getUser(id: string): Promise<User | undefined> {
-    return this.users.get(id);
+  async getStudentById(id: string): Promise<StudentWithDetails | null> {
+    const result = await db.query.students.findFirst({
+      where: eq(students.id, id),
+      with: { subnucleo: true },
+    });
+    return result || null;
   }
 
-  async getUserByUsername(username: string): Promise<User | undefined> {
-    return Array.from(this.users.values()).find(
-      (user) => user.username === username,
-    );
+  async getStudentByEmail(email: string): Promise<Student | null> {
+    const result = await db.select().from(students).where(eq(students.email, email.toLowerCase())).limit(1);
+    return result[0] || null;
   }
 
-  async createUser(insertUser: InsertUser): Promise<User> {
-    const id = randomUUID();
-    const user: User = { ...insertUser, id };
-    this.users.set(id, user);
-    return user;
+  async createStudent(data: Omit<InsertStudent, "password"> & { password?: string }): Promise<{ student: Student; generatedPassword?: string }> {
+    let generatedPassword: string | undefined;
+    let hashedPassword: string;
+
+    if (data.password) {
+      hashedPassword = await bcrypt.hash(data.password, 10);
+    } else {
+      generatedPassword = generatePassword();
+      hashedPassword = await bcrypt.hash(generatedPassword, 10);
+    }
+
+    const [student] = await db.insert(students).values({
+      ...data,
+      email: data.email.toLowerCase(),
+      password: hashedPassword,
+      passwordAutoGenerated: !data.password,
+    }).returning();
+
+    return { student, generatedPassword };
+  }
+
+  async updateStudent(id: string, data: Partial<InsertStudent>): Promise<Student | null> {
+    const updateData: any = { ...data };
+    if (data.email) {
+      updateData.email = data.email.toLowerCase();
+    }
+    if (data.password) {
+      updateData.password = await bcrypt.hash(data.password, 10);
+      updateData.passwordAutoGenerated = false;
+    }
+
+    const [result] = await db.update(students).set(updateData).where(eq(students.id, id)).returning();
+    return result || null;
+  }
+
+  async deleteStudent(id: string): Promise<boolean> {
+    const result = await db.delete(students).where(eq(students.id, id)).returning();
+    return result.length > 0;
+  }
+
+  async getRecentStudents(limit: number): Promise<Student[]> {
+    return db.select().from(students).orderBy(desc(students.createdAt)).limit(limit);
+  }
+
+  // Disciplinas
+  async getDisciplinas(): Promise<Disciplina[]> {
+    return db.select().from(disciplinas).orderBy(disciplinas.ordem, disciplinas.nome);
+  }
+
+  async getDisciplinaById(id: number): Promise<Disciplina | null> {
+    const result = await db.select().from(disciplinas).where(eq(disciplinas.id, id)).limit(1);
+    return result[0] || null;
+  }
+
+  async createDisciplina(data: InsertDisciplina): Promise<Disciplina> {
+    const [result] = await db.insert(disciplinas).values(data).returning();
+    return result;
+  }
+
+  async updateDisciplina(id: number, data: Partial<InsertDisciplina>): Promise<Disciplina | null> {
+    const [result] = await db.update(disciplinas).set(data).where(eq(disciplinas.id, id)).returning();
+    return result || null;
+  }
+
+  async deleteDisciplina(id: number): Promise<boolean> {
+    const result = await db.delete(disciplinas).where(eq(disciplinas.id, id)).returning();
+    return result.length > 0;
+  }
+
+  // Pedidos
+  async getPedidos(): Promise<PedidoWithDetails[]> {
+    const result = await db.query.pedidos.findMany({
+      with: { disciplina: true, student: true },
+      orderBy: desc(pedidos.createdAt),
+    });
+    return result as PedidoWithDetails[];
+  }
+
+  async getPedidoById(id: number): Promise<PedidoWithDetails | null> {
+    const result = await db.query.pedidos.findFirst({
+      where: eq(pedidos.id, id),
+      with: { disciplina: true, student: true },
+    });
+    return result as PedidoWithDetails || null;
+  }
+
+  async getPedidosByStudent(studentId: string): Promise<PedidoWithDetails[]> {
+    const result = await db.query.pedidos.findMany({
+      where: eq(pedidos.studentId, studentId),
+      with: { disciplina: true },
+      orderBy: desc(pedidos.createdAt),
+    });
+    return result as PedidoWithDetails[];
+  }
+
+  async createPedido(data: Omit<InsertPedido, "txid">): Promise<Pedido> {
+    const [result] = await db.insert(pedidos).values({
+      ...data,
+      txid: "TEMP",
+    }).returning();
+
+    const txid = generateTxid(result.id);
+    const [updated] = await db.update(pedidos).set({ txid }).where(eq(pedidos.id, result.id)).returning();
+    return updated;
+  }
+
+  async updatePedidoStatus(id: number, status: "PENDENTE" | "PAGO" | "CANCELADO"): Promise<Pedido | null> {
+    const [result] = await db.update(pedidos).set({ status }).where(eq(pedidos.id, id)).returning();
+    return result || null;
+  }
+
+  async getRecentPedidos(limit: number): Promise<PedidoWithDetails[]> {
+    const result = await db.query.pedidos.findMany({
+      with: { disciplina: true, student: true },
+      orderBy: desc(pedidos.createdAt),
+      limit,
+    });
+    return result as PedidoWithDetails[];
+  }
+
+  // Subnucleos
+  async getSubnucleos(): Promise<Subnucleo[]> {
+    return db.select().from(subnucleos).orderBy(subnucleos.nome);
+  }
+
+  async getSubnucleoById(id: number): Promise<Subnucleo | null> {
+    const result = await db.select().from(subnucleos).where(eq(subnucleos.id, id)).limit(1);
+    return result[0] || null;
+  }
+
+  async createSubnucleo(data: InsertSubnucleo): Promise<Subnucleo> {
+    const [result] = await db.insert(subnucleos).values(data).returning();
+    return result;
+  }
+
+  async updateSubnucleo(id: number, data: Partial<InsertSubnucleo>): Promise<Subnucleo | null> {
+    const [result] = await db.update(subnucleos).set(data).where(eq(subnucleos.id, id)).returning();
+    return result || null;
+  }
+
+  async deleteSubnucleo(id: number): Promise<boolean> {
+    const result = await db.delete(subnucleos).where(eq(subnucleos.id, id)).returning();
+    return result.length > 0;
+  }
+
+  // Monitores
+  async getMonitores(): Promise<MonitorWithDetails[]> {
+    const result = await db.query.monitores.findMany({
+      with: { subnucleo: true },
+      orderBy: monitores.nome,
+    });
+    return result as MonitorWithDetails[];
+  }
+
+  async getMonitorById(id: number): Promise<Monitor | null> {
+    const result = await db.select().from(monitores).where(eq(monitores.id, id)).limit(1);
+    return result[0] || null;
+  }
+
+  async getMonitorByEmail(email: string): Promise<Monitor | null> {
+    const result = await db.select().from(monitores).where(eq(monitores.email, email.toLowerCase())).limit(1);
+    return result[0] || null;
+  }
+
+  async createMonitor(data: InsertMonitor): Promise<Monitor> {
+    const hashedPassword = await bcrypt.hash(data.password, 10);
+    const [result] = await db.insert(monitores).values({
+      ...data,
+      email: data.email.toLowerCase(),
+      password: hashedPassword,
+    }).returning();
+    return result;
+  }
+
+  async updateMonitor(id: number, data: Partial<InsertMonitor>): Promise<Monitor | null> {
+    const updateData: any = { ...data };
+    if (data.email) {
+      updateData.email = data.email.toLowerCase();
+    }
+    if (data.password) {
+      updateData.password = await bcrypt.hash(data.password, 10);
+    }
+
+    const [result] = await db.update(monitores).set(updateData).where(eq(monitores.id, id)).returning();
+    return result || null;
+  }
+
+  async deleteMonitor(id: number): Promise<boolean> {
+    const result = await db.delete(monitores).where(eq(monitores.id, id)).returning();
+    return result.length > 0;
+  }
+
+  // Diretoria
+  async getDiretoria(): Promise<Diretoria[]> {
+    return db.select().from(diretoria).orderBy(diretoria.nome);
+  }
+
+  async getDiretoriaById(id: number): Promise<Diretoria | null> {
+    const result = await db.select().from(diretoria).where(eq(diretoria.id, id)).limit(1);
+    return result[0] || null;
+  }
+
+  async getDiretoriaByEmail(email: string): Promise<Diretoria | null> {
+    const result = await db.select().from(diretoria).where(eq(diretoria.email, email.toLowerCase())).limit(1);
+    return result[0] || null;
+  }
+
+  async createDiretoria(data: InsertDiretoria): Promise<Diretoria> {
+    const hashedPassword = await bcrypt.hash(data.password, 10);
+    const [result] = await db.insert(diretoria).values({
+      ...data,
+      email: data.email.toLowerCase(),
+      password: hashedPassword,
+    }).returning();
+    return result;
+  }
+
+  async updateDiretoria(id: number, data: Partial<InsertDiretoria>): Promise<Diretoria | null> {
+    const updateData: any = { ...data };
+    if (data.email) {
+      updateData.email = data.email.toLowerCase();
+    }
+    if (data.password) {
+      updateData.password = await bcrypt.hash(data.password, 10);
+    }
+
+    const [result] = await db.update(diretoria).set(updateData).where(eq(diretoria.id, id)).returning();
+    return result || null;
+  }
+
+  async deleteDiretoria(id: number): Promise<boolean> {
+    const result = await db.delete(diretoria).where(eq(diretoria.id, id)).returning();
+    return result.length > 0;
+  }
+
+  // Stats
+  async getStats() {
+    const allStudents = await db.select().from(students);
+    const allDisciplinas = await db.select().from(disciplinas);
+    const allPedidos = await db.select().from(pedidos);
+    const allSubnucleos = await db.select().from(subnucleos);
+    const allMonitores = await db.select().from(monitores);
+
+    return {
+      totalStudents: allStudents.length,
+      activeStudents: allStudents.filter(s => s.status === "ATIVO").length,
+      totalDisciplinas: allDisciplinas.length,
+      totalPedidos: allPedidos.length,
+      pendingPedidos: allPedidos.filter(p => p.status === "PENDENTE").length,
+      paidPedidos: allPedidos.filter(p => p.status === "PAGO").length,
+      totalSubnucleos: allSubnucleos.length,
+      totalMonitores: allMonitores.length,
+    };
   }
 }
 
-export const storage = new MemStorage();
+export const storage = new DatabaseStorage();
