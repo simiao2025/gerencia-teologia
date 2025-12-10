@@ -1,0 +1,271 @@
+PRD — Sistema Acadêmico Web para Curso de Teologia (Versão Revisada)
+Visão Geral
+O sistema é uma plataforma web para gestão acadêmica do Curso de Teologia, com área pública, área do aluno, pagamentos via Pix, e um ambiente administrativo completo para controle de alunos, disciplinas, subnúcleos, monitores e diretoria.
+Objetivos
+2.1 Objetivos Principais
+Digitalizar o processo de matrícula.
+Automatizar pedidos e pagamentos de livros (disciplinas).
+Identificar pagamentos via Pix Estático + TXID único.
+Disponibilizar uma área administrativa centralizada.
+Simplificar a jornada acadêmica do aluno.
+2.2 Benefícios
+Redução de burocracia.
+Organização acadêmica estruturada.
+Zero taxa no Pix (estratégia via chave estática).
+Expansão fácil para novos polos (subnúcleos).
+Perfis de Usuário
+Perfil Permissões
+Visitante Ver páginas públicas e fazer matrícula
+Aluno Ver perfil, fazer pedidos, pagar livros, histórico
+Monitor Acompanhar alunos do subnúcleo e pedidos
+Diretoria Controle total; CRUD geral; relatórios
+Funcionalidades
+4.1 Página Pública
+Home institucional
+Sobre
+Matrículas (formulário com envio de senha temporária por e-mail)
+4.2 Área do Aluno
+Dashboard
+Atualização de perfil
+Seleção e pedido de disciplinas conforme nível
+Geração de pedido com Pix (QR + Copia e Cola + TXID)
+Acompanhamento de status de pagamentos
+Histórico de disciplinas
+4.3 Área Administrativa
+Dashboard geral
+Gestão de:
+alunos
+disciplinas (livros)
+pedidos
+subnúcleos
+monitores
+diretoria
+Controle manual de confirmação de pagamentos via TXID
+Pix Estático + TXID
+Ao criar um pedido:
+Gera TXID: PED-[id]
+Gera payload Pix EMV-Co
+QR Code + Copia e Cola são exibidos
+Identificação do pagamento é feita manualmente com base no TXID encontrado no extrato
+Não há necessidade de webhooks ou API bancária.
+Arquitetura Técnica
+Frontend: Next.js, React, Tailwind, Shadcn/UI
+Backend/DB: Supabase (Auth + PostgreSQL)
+Segurança: RLS por perfil
+Fluxos automatizados: Senha temporária, geração de pedido, TXID
+Modelagem de Dados (Revisada)
+🔹 students
+campo tipo descrição
+id uuid pk
+name text nome
+email text login
+phone text whatsapp
+congregacao text nova coluna
+nivel enum (basic/medium/advanced) nível do aluno
+subnucleo_id int refere-se ao polo
+password_auto_generated boolean senha inicial temporária
+status enum (ativo/inativo)
+created_at timestamp
+🔹 disciplinas
+campo tipo
+id int
+nome text
+nivel enum
+valor numeric
+descricao text
+ordem int
+🔹 pedidos
+campo tipo
+id int
+student_id uuid
+disciplina_id int
+valor numeric
+txid text
+status enum (pendente, pago, cancelado)
+created_at timestamp
+🔹 subnucleos
+campo tipo
+id int
+nome text
+cidade text
+estado text
+🔹 monitores
+campo tipo
+id int
+nome text
+email text
+subnucleo_id int
+🔹 diretoria
+Estrutura igual a monitores, porém com permissões elevadas.
+Fluxo do Usuário
+Visitante → Matrícula
+Recebe senha temporária
+Login
+Escolhe disciplina
+Gera pedido + TXID
+Paga via Pix
+Admin confirma
+Aluno recebe liberação
+Critérios de Aceite
+Cadastro de aluno funcionando
+Login e senha temporária
+Pedido com Pix funcional
+TXID gerado e correto
+Admin consegue confirmar pagamento
+Disciplinas filtradas por nível
+// schema.prisma
+generator client {
+provider = "prisma-client-js"
+}
+datasource db {
+provider = "postgresql"
+url = env("DATABASE_URL")
+}
+model Student {
+id String @id @default(uuid())
+name String
+email String @unique
+phone String?
+congregacao String?
+nivel Nivel
+subnucleo_id Int?
+status StatusAluno @default(ATIVO)
+password_auto_generated Boolean @default(true)
+created_at DateTime @default(now())
+subnucleo Subnucleo? @relation(fields: [subnucleo_id], references: [id])
+pedidos Pedido[]
+}
+model Disciplina {
+id Int @id @default(autoincrement())
+nome String
+nivel Nivel
+valor Float
+descricao String?
+ordem Int?
+pedidos Pedido[]
+}
+model Pedido {
+id Int @id @default(autoincrement())
+student_id String
+disciplina_id Int
+valor Float
+txid String
+status StatusPedido @default(PENDENTE)
+created_at DateTime @default(now())
+aluno Student @relation(fields: [student_id], references: [id])
+disciplina Disciplina @relation(fields: [disciplina_id], references: [id])
+}
+model Subnucleo {
+id Int @id @default(autoincrement())
+nome String
+cidade String?
+estado String?
+alunos Student[]
+monitores Monitor[]
+}
+model Monitor {
+id Int @id @default(autoincrement())
+nome String
+email String @unique
+subnucleo_id Int
+subnucleo Subnucleo @relation(fields: [subnucleo_id], references: [id])
+}
+model Diretoria {
+id Int @id @default(autoincrement())
+nome String
+email String @unique
+}
+enum Nivel {
+BASIC
+MEDIUM
+ADVANCED
+}
+enum StatusAluno {
+ATIVO
+INATIVO
+}
+enum StatusPedido {
+PENDENTE
+PAGO
+CANCELADO
+}
+flowchart TD
+%% =======================
+%% ÁREA PÚBLICA
+%% =======================
+A[Visitante acessa Home] --> B{Menu principal}
+B -->|Início| A
+B -->|Sobre| C[Página Sobre]
+B -->|Matrículas| D[Formulário de Matrícula]
+D --> E[Preenche dados: nome, email, congregação, telefone, nível, endereço]
+E --> F[Envia formulário]
+F --> G[Sistema cria aluno com senha temporária]
+G --> H[Envia e-mail com senha e link de acesso]
+H --> I[Redireciona para Login]
+%% =======================
+%% LOGIN
+%% =======================
+I --> J[Aluno insere email + senha temporária]
+J --> K{Credenciais válidas?}
+K -->|Não| I
+K -->|Sim| L[Dashboard do Aluno]
+%% =======================
+%% ÁREA DO ALUNO
+%% =======================
+L --> M[Notificação: você precisa pedir sua primeira disciplina]
+L --> N[Menu do aluno]
+N -->|Perfil| O[Ver/editar dados do aluno]
+N -->|Disciplinas| P[Lista de disciplinas disponíveis]
+N -->|Pedidos| Q[Histórico de pedidos]
+N -->|Sair| A
+%% =======================
+%% PEDIDO DE DISCIPLINA
+%% =======================
+P --> R{Escolhe disciplina}
+R --> S[Confirmar pedido]
+S --> T[Gerar registro do pedido: status = 'pendente']
+T --> U[Gerar TXID único: PED-ID]
+U --> V[Gerar Payload Pix (EMV-Co)]
+V --> W[Página do Pedido]
+%% =======================
+%% PÁGINA DO PEDIDO
+%% =======================
+W --> X[Exibir QR Code Pix]
+W --> Y[Exibir Texto Copia e Cola]
+W --> Z[Exibir TXID]
+W --> ZA[Botão "Já paguei"]
+ZA --> ZB[Mensagem: pagamento será confirmado após verificação manual]
+%% =======================
+%% PAGAMENTO EXTERNO
+%% =======================
+Y --> ZC[Paga via app do banco usando Copia e Cola]
+X --> ZC
+ZC --> ZD[Pagamento realizado]
+ZD --> ZE[Admin verá TXID no extrato bancário]
+%% =======================
+%% ÁREA ADMINISTRATIVA
+%% =======================
+AA[Admin faz login] --> AB[Dashboard Administrativo]
+AB --> AC[Gerenciar alunos]
+AB --> AD[Gerenciar disciplinas]
+AB --> AE[Gerenciar subnúcleos]
+AB --> AF[Gerenciar monitores]
+AB --> AG[Gerenciar diretoria]
+AB --> AH[Gerenciar pedidos]
+AH --> AI[Lista de pedidos pendentes]
+AI --> AJ[Ver detalhes do pedido]
+AJ --> AK[Admin abre seu extrato bancário]
+AK --> AL{TXID do pedido encontrado?}
+AL -->|Não| AM[Pedido permanece "pendente"]
+AL -->|Sim| AN[Marcar pedido como 'pago']
+AN --> AO[Sistema libera disciplina para o aluno]
+AO --> AP[Aluno verá status atualizado no histórico]
+%% =======================
+%% HISTÓRICO
+%% =======================
+Q --> AQ[Listagem por status: pendente, pago, cancelado]
+%% =======================
+%% ENCERRAMENTO DO FLUXO
+%% =======================
+AP --> L
+Desenvolva
